@@ -2,7 +2,7 @@
 
 *Linux / Driver Labs · 6.S081 · Kernel v6.18 · 资料核对日期 2026-12-23*
 
-第一件事是把 xv6 的管道写成 Linux 字符设备。你已经做完 6.S081，可以跳过进程、页表和文件系统通论。把注意力放在三个问题上。谁调用我？现在能睡眠吗？拔掉设备以后，谁还握着指针？
+你已经做完 6.S081，可以直接从 [Linux Kernel Labs 字符设备实验](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html) 开始。前两周按 [tasks.md](./tasks.md) 逐题完成，第 3 周开始写 USB 驱动。读源码时留意三个问题。谁调用我？现在能睡眠吗？拔掉设备以后，谁还握着指针？
 
 ## 先选你要交付的驱动
 
@@ -20,9 +20,11 @@
 
 核对日期为 2026-12-23。[kernel.org](https://kernel.org/) 当时列出的主线是 7.4，6.18.y 仍是长期维护分支。下文固定用 torvalds/linux 的 v6.18 标签讲解上游代码。没有版本号的内核文档链接随主线更新，本次核对时显示 7.4.0。上板用与运行内核匹配的板厂源码、配置、生成文件和符号表。
 
-当前工作区运行在 WSL2，内核为 `6.18.40.1-microsoft-standard-WSL2`，缺少默认的模块构建目录，且未开启 `CONFIG_V4L_TEST_DRIVERS`。建议在这里阅读和编辑，另用能快照的 Linux 虚拟机做 01、03，真机 USB 测试优先原生 Linux。WSL 连接外设另见[微软 USB 转接说明](https://learn.microsoft.com/en-us/windows/wsl/connect-usb)。
+当前工作区运行在 WSL2，内核为 `6.18.40.1-microsoft-standard-WSL2`，缺少默认的模块构建目录，且未开启 `CONFIG_V4L_TEST_DRIVERS`。01 在 Docker 容器中编译，用课程的 QEMU 虚拟机加载模块。02 和 04 的 USB 真机测试优先用原生 Linux，03 用支持 `vivid` 的 Linux 虚拟机。WSL 连接外设另见[微软 USB 转接说明](https://learn.microsoft.com/en-us/windows/wsl/connect-usb)。
 
 ### 在实验机上先做三项检查
+
+第 3 周开始，在实际加载模块的 Linux 系统上检查前两项。第 6 周做视频实验前再检查第三项。前两周可以直接使用 01 的课程环境。
 
 ```bash
 uname -r
@@ -61,40 +63,49 @@ modinfo vivid
 
 > 暂时零采购也可做 02。在支持的测试内核里，用 [v6.18 `dummy_hcd`](https://github.com/torvalds/linux/blob/v6.18/drivers/usb/gadget/udc/dummy_hcd.c) 同时模拟主机和外设控制器，按上述方法配置 Loopback。它不支持等时传输，无法代替等时 UVC 实验。
 
-## 01 / 用字符设备重写 xv6 管道
+## 01 / Linux Kernel Labs 字符设备驱动
 
-**项目目标**　写一个可以加载和卸载的独立模块，向用户程序提供 `/dev/xpipe`。用纯内存缓冲区把并发和唤醒测透，后面再接 USB。
+**项目目标**　用两周完成 [Linux Kernel Labs 中文版《字符设备驱动程序》](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html)。先在课程骨架里实现 `/dev/so2_cdev`，再脱离骨架写一个最小字符设备驱动。按 [每周任务清单](./tasks.md) 逐题验收。
 
-### 主读两份 Bootlin PDF
+### 在 WSL2 中启动实验
 
-1. [Linux kernel and driver development 讲义](https://bootlin.com/doc/training/linux-kernel/linux-kernel-slides.pdf)，核对版为 2026-12-22，共 446 页。先读 84–108 页内核模块，176–203 页设备与驱动模型，231–239 页字符驱动，309–314 页 misc。写到阻塞时再读 323–335 页等待队列和 352–364 页锁。选 05 的话，动手前补 109–164 页设备树和 204–223 页 I²C。
-2. [BeagleBone Black 实验手册](https://bootlin.com/doc/training/linux-kernel/linux-kernel-bbb-labs.pdf)，核对版为 2026-12-17，共 55 页。第 7 页指定 Linux 6.7.y。做 16–18 页 Writing modules，读 42–48 页 misc、睡眠和锁。原题操作板上串口，本项目把串口换成内存队列，省去购买开发板。
+1. 在 WSL2 里用 `docker info` 确认能连接 Docker。如果找不到 `docker` 命令，先安装 Docker 或启用 Docker Desktop 对当前 WSL 发行版的集成。克隆 [so2-labs 仓库](https://github.com/linux-kernel-labs-zh/so2-labs#快速开始)，在仓库根目录运行 `sudo ./local.sh docker interactive`。
+2. 在容器的 `/linux/tools/labs` 下生成实验骨架、构建模块和启动虚拟机。可用 `tmux` 分成两个窗格，一个用于编译，一个运行 `make console`。
 
-### 配套源码和需要更新的写法
+   ```bash
+   LABS=device_drivers make skels
+   make build
+   make console
+   ```
 
-Bootlin 的 [`hello_version.c`](https://github.com/bootlin/training-materials/blob/master/lab-data/linux-kernel-bbb/modules/nfsroot/root/hello/hello_version.c)、[`Makefile`](https://github.com/bootlin/training-materials/blob/master/lab-data/linux-kernel-bbb/modules/nfsroot/root/hello/Makefile) 和 [`serial.c`](https://github.com/bootlin/training-materials/blob/master/lab-data/linux-kernel-bbb/modules/nfsroot/root/serial/serial.c) 位于 bootlin/training-materials 的 master 分支。它们留有待填代码。Makefile 的默认 `KDIR` 指向课程目录，可按下方命令直接调用实验机的 [Kbuild](https://docs.kernel.org/kbuild/modules.html)。
+3. 在 QEMU 控制台以 `root` 登录，记录 `uname -r`。在 `/home/root/skels/device_drivers/` 下找到 `so2_cdev.ko` 和测试程序。在虚拟机里加载、测试和卸载模块。修改代码后，在容器内重新执行 `make build`，再在虚拟机里重新加载模块。
 
-原串口骨架的 `platform_driver.remove` 返回 `int`，[v6.18 头文件](https://github.com/torvalds/linux/blob/v6.18/include/linux/platform_device.h)里已返回 `void`。这个差异只影响移植原题。写 xpipe 直接用 [`misc_register` / `misc_deregister`](https://docs.kernel.org/driver-api/misc_devices.html)，让内核分配动态次设备号。
+课程使用配套的内核和构建树。容器里的 `/linux` 保存在 Docker 卷中，记得把完成的源码和测试程序另存到自己的学习仓库。
 
-### 实现顺序
+### 第 1 周　练习 0–6
 
-1. 先完成带参数的 hello 模块。然后在新目录创建 `xpipe.c` 和 `Kbuild`，后者只写 `obj-m := xpipe.o`。在该目录中编译。
-2. 实现容量 4 KiB 的字节环和 `read/write`。先让一个读者和一个写者支持短读、短写。使用互斥锁和用户空间拷贝函数，持有自旋锁时不能执行可能睡眠的拷贝。
-3. 分开设置读写等待队列。空时读者睡眠，满时写者睡眠，唤醒后重新检查条件。加上 `O_NONBLOCK` 和 `poll`。给文件操作表设置 `.owner = THIS_MODULE`。
+- [练习 0–2](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-13)　从 `vfs_read()` 追到文件操作表。按骨架里的主次设备号用 `mknod` 创建节点，在模块中注册同一设备号，观察重复注册时的错误。
+- [练习 3–4](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-16)　用 `cdev_init` 和 `cdev_add` 关联文件操作表。实现 `open` 和 `release`，用原子操作限制同一时间只能打开一次。
+- [练习 5–6](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-18)　用 `copy_to_user` 和 `copy_from_user` 传递消息。检查请求长度和缓冲区容量，读完消息后返回 0，让 `cat` 能退出。
 
-```bash
-make -C "/lib/modules/$(uname -r)/build" M="$PWD" modules
-sudo insmod xpipe.ko
-ls -l /dev/xpipe
-```
+### 第 2 周　练习 7、额外练习与扩展
+
+1. 做[练习 7](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#ioctl-2)和[带消息的 ioctl](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#ioctl-3)，用 `user/so2_cdev_test.c` 验证打印、设置和读取消息。
+2. 做[等待队列](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#ioctl-4)前，去掉练习 4 的独占限制，让两个进程能同时打开设备。分别调用 `MY_IOCTL_DOWN` 和 `MY_IOCTL_UP` 验证睡眠与唤醒。
+3. 做 [O_NONBLOCK](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#o-nonblock) 时从空缓冲区开始。把读取行为改成无数据时等待写入，非阻塞模式下立即报错。用定长读取测试，避免 `cat` 读完消息后继续等待。
+4. 自行补上 `.poll` 和双进程测试。用 `poll_wait` 登记等待队列，再检查与 `read` 相同的可读条件。可查 [LKMPG §10.1](./reading/01-lkmpg.pdf) 和 [Bootlin 讲义第 323–331、352–364 页](./reading/02-bootlin-kernel.pdf#page=323)。
 
 ### 验收
 
-- [ ] 一个进程写 1 MiB 伪随机字节，另一个用不同块大小读回，逐字节比较。并发读写必须持续推进。
-- [ ] 空队列的非阻塞读返回 `EAGAIN`，阻塞读可被信号打断，写入后 `poll` 报可读。
-- [ ] 有打开的文件时正常卸载应失败。全部关闭后能卸载，重复加载和卸载 20 次，无新增内核告警。
+- [ ] 第 1 周能写入并读回消息，第二次打开能触发 `EBUSY`，关闭后能重新打开。
+- [ ] 第 2 周能用 `ioctl` 打印、设置和读取消息，`DOWN` 阻塞后能由 `UP` 唤醒。缓冲区为空时非阻塞读返回 `EAGAIN`，阻塞读会睡眠。分两次测试，确认写入能唤醒读者，也能让 `poll` 报可读。
+- [ ] 独立编写一个最小字符设备驱动，从注册到注销完整跑一遍，用第 1 周的消息读写测试验证。通过后进入 02。
 
-> xv6 的 `sleep` 会处理锁的交接。在 Linux 中，哪个条件保证先发生的唤醒也不会让后来的读者一直睡下去？
+### 选做　用字符设备重写 xv6 管道
+
+想进一步练习并发时，用 [`misc_register`](https://docs.kernel.org/driver-api/misc_devices.html) 注册 `/dev/xpipe`。实现 4 KiB 环形缓冲区、短读写、空读与满写等待、`O_NONBLOCK` 和 `poll`。参考 [Bootlin 讲义第 309–314 页](./reading/02-bootlin-kernel.pdf#page=309)。
+
+先写 3,000 字节、读 2,000、再写 3,000、读 4,000，检查跨越缓冲区末尾的数据顺序。再用两个进程分别以最多 257 和 509 字节的块写入和读回 1 MiB 伪随机数据，逐字节比对。保持文件打开时正常卸载应失败，关闭后加载、卸载 20 轮应无新增内核告警。
 
 ### 学习笔记
 

@@ -4,29 +4,42 @@
 
 | 周次 | 到阶段末能演示什么 | 实验条件 | 资料与源码 |
 | --- | --- | --- | --- |
-| 第 1–2 周 | 两个进程通过 `/dev/xpipe` 传完 1 MiB 数据 | Linux 虚拟机 | [路线图 01](./linux-driver-roadmap.md#01--用字符设备重写-xv6-管道) |
+| 第 1–2 周 | 完成 Linux Kernel Labs 字符设备实验，独立写出可读写的驱动 | Docker + QEMU | [路线图 01](./linux-driver-roadmap.md#01--linux-kernel-labs-字符设备驱动) |
 | 第 3–5 周 | **作品一** · USB 回环 1,000 轮，拔出后重连可用 | 原生 Linux + Pico（RP2040） | [路线图 02](./linux-driver-roadmap.md#02--独立完成-usb-主机驱动) |
 | 第 6–7 周 | 用同一个程序从 `vivid` 和自己的虚拟摄像头各采 300 帧 | Linux 虚拟机 | [路线图 03](./linux-driver-roadmap.md#03--先让一帧图像走完-v4l2) |
 | 第 8–12 周 | **作品二** · 自写 UVC 驱动连续采集 300 帧实景 | 原生 Linux + USB UVC 摄像头 | [路线图 04](./linux-driver-roadmap.md#04--给一款-usb-摄像头写-uvc-驱动) |
 | 第 13–16 周（选修） | 自写 IMX219 驱动输出 RAW 图像，手动调曝光 | Pi 4B + IMX219 | [路线图 05](./linux-driver-roadmap.md#05--为-imx219-写板载传感器驱动) |
 
-每周先读指定的小节，再写代码。最后一项是本周验收，跑通后把命令和实测结果记在路线图对应的「学习笔记」里，再打勾。上游源码统一读 Linux **v6.18**，编译模块时用实验机当前内核的构建目录。
+每周先读指定的小节，再写代码。最后一项是本周验收，跑通后把命令和实测结果记在路线图对应的「学习笔记」里，再打勾。前两周用课程自带的内核和构建环境。第 3 周起，上游源码读 Linux **v6.18**，编译模块时用实验机当前内核的构建目录。
 
-## 第 1–2 周　把 xv6 的管道写成 Linux 字符设备
+## 第 1–2 周　完成 Linux Kernel Labs 字符设备实验
 
-### 第 1 周　从加载模块到读写 `/dev/xpipe`
+主读 [Linux Kernel Labs 中文版《字符设备驱动程序》](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html)。点击练习编号可直接跳到题目。三道「额外练习」都做，`poll`、双进程测试和独立编写驱动是本计划加的练习。
 
-- [ ] 在可快照的 Linux 虚拟机上做[三项环境检查](./linux-driver-roadmap.md#在实验机上先做三项检查)。先配好匹配的内核头文件和构建目录，第 6 周前确认能用 `vivid`。当前 WSL2 用于编辑和读源码。
-- [ ] 读 [Bootlin 内核讲义第 84–108 页](./reading/02-bootlin-kernel.pdf#page=84)，跟着[实验手册第 16–18 页](./reading/05-bootlin-bbb-labs.pdf#page=16)写带参数的 `hello.ko`。编译、加载、查看日志、卸载各做一遍。
-- [ ] 读讲义第 231–239、309–314 页。用 `miscdevice` 注册 `/dev/xpipe`，实现带互斥锁的 4 KiB 环形缓冲区、短读和短写。
-- [ ] **验收**　写 3,000 字节，读 2,000，再写 3,000，最后读 4,000。拼接两次读出的数据，与输入逐字节比较，确认绕过缓冲区末尾后顺序仍正确。
+### 第 1 周　完成练习 0–6，读写 `/dev/so2_cdev`
 
-### 第 2 周　让读写进程正确睡眠和唤醒
+- [ ] 按 [so2-labs 的 WSL 说明](https://github.com/linux-kernel-labs-zh/so2-labs#快速开始)启动容器，生成 `device_drivers` 骨架，编译并登录 QEMU。记下虚拟机的 `uname -r`。
+- [ ] 从「概述」读到「读取和写入」。画出设备号、`struct cdev`、`inode`、`file` 和 `file_operations` 的关系。
+- [ ] [练习 0](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-13)　在课程源码中找到 `struct file`、`struct file_operations`、`generic_ro_fops` 和 `vfs_read()`。
+- [ ] [练习 1](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-14)　注册和注销设备号，用 `mknod` 创建节点，对比模块加载前后的 `/proc/devices`。
+- [ ] [练习 2](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-15)　故意注册已占用的设备号，解释错误码，再恢复原配置。
+- [ ] [练习 3](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-16)　初始化并添加 `cdev`，实现 `open` 和 `release`，在内核日志中确认调用顺序。
+- [ ] [练习 4](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-17)　用原子操作实现独占打开。第一个进程持有设备时，第二个进程打开得到 `EBUSY`，释放后能再次打开。
+- [ ] [练习 5](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-18)　实现 `read`，按请求长度分段读取，更新偏移量，读到末尾返回 0。
+- [ ] [练习 6](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#section-19)　实现 `write`，用新消息替换旧消息，限制复制长度，避免越过内核缓冲区。
+- [ ] **验收**　向 `/dev/so2_cdev` 写入一行消息，`cat` 能原样读回一次并退出。关闭设备后能卸载模块，再加载仍能读写。
 
-- [ ] 读[讲义第 323–331、352–364 页](./reading/02-bootlin-kernel.pdf#page=323)和[实验手册第 42–44、46–48 页](./reading/05-bootlin-bbb-labs.pdf#page=42)。给 `xpipe` 加两个等待队列。缓冲区空时读者睡眠，满时写者睡眠，唤醒后重新检查条件。
-- [ ] 加入 `O_NONBLOCK` 和 `poll`。验证非阻塞空读、满写返回 `EAGAIN`，阻塞读能被信号打断，写入后 `poll` 报可读。需要示例时查 [LKMPG §10.1、§12.1](./reading/01-lkmpg.pdf)。
-- [ ] 写双进程测试，一端每次最多写 257 字节，另一端每次最多读 509 字节。处理短读写，累计传完 1 MiB 伪随机数据后逐字节比对。
-- [ ] **验收**　并发测试无卡死、无数据差异。保持文件打开时正常卸载失败，全部关闭后连续加载、卸载 20 轮，无新增内核告警。
+### 第 2 周　完成练习 7、三道额外练习和独立验收
+
+- [ ] [练习 7](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#ioctl-2)　读 `ioctl` 和等待队列两节。实现 `MY_IOCTL_PRINT`，用 `so2_cdev_test` 触发并检查内核日志。
+- [ ] [额外练习 1](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#ioctl-3)　实现 `MY_IOCTL_SET_BUFFER` 和 `MY_IOCTL_GET_BUFFER`，验证消息写入后能原样取回。
+- [ ] [额外练习 2](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#ioctl-4)　先取消练习 4 的独占限制。用等待队列让一个进程在 `MY_IOCTL_DOWN` 上睡眠，另一个进程用 `MY_IOCTL_UP` 唤醒它。
+- [ ] [额外练习 3](https://linux-kernel-labs-zh.github.io/labs/device_drivers.html#o-nonblock)　实现 `O_NONBLOCK`，将初始数据长度设为 0。空缓冲区上的阻塞读等待写入，非阻塞读立即返回 `EAGAIN`。
+- [ ] **扩展**　实现 `.poll`，与 `read` 共用等待队列和可读条件。可参考 [LKMPG §10.1](./reading/01-lkmpg.pdf)。
+- [ ] **扩展**　写双进程测试，分别验证空读阻塞、写入唤醒、非阻塞空读立即失败，以及 `poll` 从超时变为可读。
+- [ ] **验收**　脱离骨架，从空文件写一个最小字符设备驱动，独立完成注册、打开、读写、释放和注销。用第 1 周的消息读写测试验收。
+
+> **选做**　想再练环形缓冲区，可以写 `/dev/xpipe` 做 1 MiB 并发传输测试。第 2 周验收通过即可进入 USB 阶段。
 
 ## 第 3–5 周　独立完成 USB 回环驱动
 
